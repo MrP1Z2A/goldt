@@ -13,7 +13,7 @@ class GoldtApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'XAUUSD Lot Calculator',
+      title: 'Lot Size Calculator',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
@@ -46,11 +46,26 @@ class _CalculatorPageState extends State<CalculatorPage> {
   final _amount = TextEditingController(text: '100');
   final _balance = TextEditingController(text: '10000');
   final _contract = TextEditingController(text: '100');
+  final _conv = TextEditingController();
 
   SizingMode _mode = SizingMode.riskAmount;
+  Instrument _inst = instruments.first;
 
   List<TextEditingController> get _all =>
-      [_entry, _sl, _tp, _amount, _balance, _contract];
+      [_entry, _sl, _tp, _amount, _balance, _contract, _conv];
+
+  void _selectInstrument(Instrument? i) {
+    if (i == null || i == _inst) return;
+    setState(() {
+      _inst = i;
+      _contract.text = _fmtContract(i.contractSize);
+      _conv.clear();
+      _clear();
+    });
+  }
+
+  String _fmtContract(double v) =>
+      v == v.roundToDouble() ? v.toInt().toString() : v.toString();
 
   @override
   void initState() {
@@ -85,7 +100,9 @@ class _CalculatorPageState extends State<CalculatorPage> {
         mode: _mode,
         amount: _num(_amount) ?? 0,
         balance: _num(_balance) ?? 0,
-        contractSize: _num(_contract) ?? 100,
+        instrument: _inst,
+        contractSize: _num(_contract) ?? _inst.contractSize,
+        conversionRate: _num(_conv),
       );
       return (result: r, error: null);
     } on CalcError catch (e) {
@@ -104,7 +121,7 @@ class _CalculatorPageState extends State<CalculatorPage> {
     final out = _compute();
     return Scaffold(
       appBar: AppBar(
-        title: const Text('XAUUSD Lot Calculator'),
+        title: const Text('Lot Size Calculator'),
         actions: [
           IconButton(
             tooltip: 'Clear prices',
@@ -120,9 +137,39 @@ class _CalculatorPageState extends State<CalculatorPage> {
             child: ListView(
               padding: const EdgeInsets.all(16),
               children: [
-                _field(_entry, 'Entry price', hint: 'e.g. 2650.50'),
-                _field(_sl, 'Stop loss', hint: 'e.g. 2645.00'),
-                _field(_tp, 'Take profit (optional)', hint: 'e.g. 2665.00'),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: DropdownMenu<Instrument>(
+                    key: const Key('symbol'),
+                    initialSelection: _inst,
+                    expandedInsets: EdgeInsets.zero,
+                    label: const Text('Symbol'),
+                    leadingIcon: Icon(_inst.isGold
+                        ? Icons.diamond_outlined
+                        : Icons.currency_exchange),
+                    enableFilter: true,
+                    requestFocusOnTap: true,
+                    menuHeight: 360,
+                    dropdownMenuEntries: [
+                      for (final i in instruments)
+                        DropdownMenuEntry(
+                          value: i,
+                          label: i.symbol,
+                          trailingIcon: i.conversionSymbol == null
+                              ? null
+                              : const Text('cross',
+                                  style: TextStyle(fontSize: 11)),
+                        ),
+                    ],
+                    onSelected: _selectInstrument,
+                  ),
+                ),
+                _field(_entry, 'Entry price', hint: 'e.g. ${_inst.example}'),
+                _field(_sl, 'Stop loss'),
+                _field(_tp, 'Take profit (optional)'),
+                if (_inst.conversionSymbol != null)
+                  _field(_conv, 'Current ${_inst.conversionSymbol} rate',
+                      hint: 'Needed to convert ${_inst.quote} profit to USD'),
                 const SizedBox(height: 8),
                 SegmentedButton<SizingMode>(
                   segments: const [
@@ -153,12 +200,23 @@ class _CalculatorPageState extends State<CalculatorPage> {
                   tilePadding: EdgeInsets.zero,
                   childrenPadding: const EdgeInsets.only(top: 8),
                   children: [
-                    _field(_contract, 'Contract size (oz per 1 lot)',
-                        hint: 'Most brokers: 100'),
+                    _field(
+                        _contract,
+                        _inst.isGold
+                            ? 'Contract size (oz per 1 lot)'
+                            : 'Contract size (units per 1 lot)',
+                        hint: _inst.isGold
+                            ? 'Most brokers: 100'
+                            : 'Standard lot: 100000'),
+                    const Text(
+                        'Amounts are in USD (account currency).',
+                        style: TextStyle(fontSize: 12)),
+                    const SizedBox(height: 8),
                   ],
                 ),
                 const SizedBox(height: 8),
-                _ResultCard(result: out.result, error: out.error),
+                _ResultCard(
+                    result: out.result, error: out.error, instrument: _inst),
               ],
             ),
           ),
@@ -183,7 +241,9 @@ class _CalculatorPageState extends State<CalculatorPage> {
 class _ResultCard extends StatelessWidget {
   final LotResult? result;
   final String? error;
-  const _ResultCard({required this.result, required this.error});
+  final Instrument instrument;
+  const _ResultCard(
+      {required this.result, required this.error, required this.instrument});
 
   String _money(double v) => '\$${v.toStringAsFixed(2)}';
 
@@ -230,9 +290,12 @@ class _ResultCard extends StatelessWidget {
                   style: TextStyle(color: theme.colorScheme.error)),
             const Divider(height: 24),
             _row('Exact lots', r.rawLots.toStringAsFixed(4)),
-            _row('SL distance', r.slDistance.toStringAsFixed(2)),
+            _row('SL distance',
+                '${r.slDistance.toStringAsFixed(instrument.digits)}  (${r.slPips.toStringAsFixed(1)} pips)'),
             if (r.tpDistance != null)
-              _row('TP distance', r.tpDistance!.toStringAsFixed(2)),
+              _row('TP distance',
+                  '${r.tpDistance!.toStringAsFixed(instrument.digits)}  (${r.tpPips!.toStringAsFixed(1)} pips)'),
+            _row('Pip value (1 lot)', _money(r.pipValuePerLot)),
             _row('Loss if SL hit', _money(r.lossAtLots),
                 color: Colors.redAccent),
             if (r.profitAtLots != null)
@@ -249,11 +312,16 @@ class _ResultCard extends StatelessWidget {
   Widget _row(String label, String value, {Color? color}) => Padding(
         padding: const EdgeInsets.symmetric(vertical: 4),
         child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(label),
-            const Spacer(),
-            Text(value,
-                style: TextStyle(fontWeight: FontWeight.w600, color: color)),
+            Expanded(child: Text(label)),
+            const SizedBox(width: 12),
+            Flexible(
+              flex: 2,
+              child: Text(value,
+                  textAlign: TextAlign.right,
+                  style: TextStyle(fontWeight: FontWeight.w600, color: color)),
+            ),
           ],
         ),
       );
